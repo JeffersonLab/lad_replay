@@ -60,6 +60,12 @@ g_ctp_lad_hodo_vp_filename   = "PARAM/LAD/HODO/ladhodo_Vpcalib_2026_p5.param"
 g_ctp_lad_hodo_edep_filename = "PARAM/LAD/HODO/ladhodo_edep_2026_p5.param"
 
 
+; LAD hodo PMT gain drift within each HV period: per-run, per-bar factor on the energy constants (ladhodo_gaincorr).
+; A run-block file, so the replay scripts load it with the run number (gHcParms->Load(file, RunNumber)).
+0-99999
+g_ctp_lad_hodo_gaincorr_filename = "PARAM/LAD/HODO/ladhodo_gaincorr_2026.param"
+
+
 
 ## Everything below commented out. Can keep as template for run
 #0-6008
