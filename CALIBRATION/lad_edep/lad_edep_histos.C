@@ -19,10 +19,15 @@
 // Optional exclusion list: lines "<plane> <paddle> <run>" (e.g. "100 1 23038"); hits of that bar in that run are
 // skipped, and so are front-back pairs containing it (bars with a hardware fault in some runs).
 //
+// Optional gain-drift correction: a flat text version of ladhodo_gaincorr (lines "run_lo run_hi f[66]", f in the
+// param's 11 x 6 layout, paddle-major, columns 000 001 100 101 200 REFBAR; written by lad_edep_gaincorr_txt.py). Every
+// ADC (pulse integral and amplitude) of a bar is multiplied by its run's factor, as LADlib does with the energy.
+//
 // Optional path window: keep hits with path_lo <= path/thickness < path_hi (default: the MAX_PATH_RATIO cut), e.g.
 // 1.03, 1.5 for the oblique hits the default cut drops.
 //
 // Usage: root -l -b -q 'lad_edep_histos.C+("files.dat","out.root",4,"exclude.txt")'
+//        root -l -b -q 'lad_edep_histos.C+("files.dat","out.root",4,"exclude.txt",0.,1.03,"gaincorr.txt")'
 
 #include <ROOT/RDataFrame.hxx>
 #include <ROOT/RVec.hxx>
@@ -63,6 +68,22 @@ const int PER_START[N_PER]      = {0, 22375, 22533, 22536, 22695, 22698};
 const char *PER_NAME[N_PER]     = {"p0_lt22375", "p1_22375", "p2_22533", "p3_22536", "p4_22695", "p5_22698"};
 std::set<long> EXCL; // plane * 100 + paddle (0-based) + run * 1000
 inline bool excluded(double run, int p, int b) { return !EXCL.empty() && EXCL.count((long)run * 1000 + p * 100 + b); }
+struct GainBlock {
+  long lo, hi;
+  double f[66];
+};
+std::vector<GainBlock> GAIN; // sorted by lo
+inline double gainf(double run, int p, int b) {
+  if (GAIN.empty())
+    return 1.;
+  long r = (long)run;
+  size_t lo = 0, hi = GAIN.size();
+  while (hi - lo > 1) {
+    size_t m = (lo + hi) / 2;
+    (GAIN[m].lo <= r ? lo : hi) = m;
+  }
+  return (GAIN[lo].lo <= r && r <= GAIN[lo].hi) ? GAIN[lo].f[b * 6 + p] : 1.;
+}
 inline int period(double run) {
   int p = 0;
   for (int i = 0; i < N_PER; i++)
@@ -142,7 +163,7 @@ struct Hists {
 } // namespace led
 
 void lad_edep_histos(const char *listfile, const char *outfile, int nthreads = 4, const char *exclfile = "",
-                     double path_lo = 0., double path_hi = led::MAX_PATH_RATIO) {
+                     double path_lo = 0., double path_hi = led::MAX_PATH_RATIO, const char *gainfile = "") {
   using namespace led;
   using RVd = ROOT::VecOps::RVec<double>;
   TH1::AddDirectory(kFALSE);
@@ -162,6 +183,23 @@ void lad_edep_histos(const char *listfile, const char *outfile, int nthreads = 4
           EXCL.insert(run * 1000 + p * 100 + (pd - 1));
     }
     std::cout << "excluding " << EXCL.size() << " (bar, run) combinations from " << exclfile << std::endl;
+  }
+  if (gainfile && gainfile[0]) {
+    std::ifstream in(gainfile);
+    std::string line;
+    while (std::getline(in, line)) {
+      if (line.empty() || line[0] == '#')
+        continue;
+      std::istringstream ss(line);
+      GainBlock g;
+      if (!(ss >> g.lo >> g.hi))
+        continue;
+      for (double &x : g.f)
+        ss >> x;
+      if (ss)
+        GAIN.push_back(g);
+    }
+    std::cout << "gain correction: " << GAIN.size() << " run blocks from " << gainfile << std::endl;
   }
   TChain ch("T");
   {
@@ -210,19 +248,20 @@ void lad_edep_histos(const char *listfile, const char *outfile, int nthreads = 4
             if (b < 0 || b >= N_PADDLES || excluded(run, pf, b) || excluded(run, pb, b))
               continue;
             const int k = pb == 1 ? 0 : 1;
+            const double gf = gainf(run, pf, b), gb = gainf(run, pb, b);
             if (i < e0.size() && i < e1.size() && std::fabs(e0[i]) < SENT && std::fabs(e1[i]) < SENT)
-              h.hdee_int[per][k][b]->Fill(e0[i], e1[i]);
+              h.hdee_int[per][k][b]->Fill(gf * e0[i], gb * e1[i]);
             if (i < a0.size() && i < a1.size() && std::fabs(a0[i]) < SENT && std::fabs(a1[i]) < SENT)
-              h.hdee_amp[per][k][b]->Fill(a0[i], a1[i]);
+              h.hdee_amp[per][k][b]->Fill(gf * a0[i], gb * a1[i]);
             if (i < ht0.size() && i < ht1.size() && std::fabs(ht0[i]) < SENT && std::fabs(ht1[i]) < SENT) {
               const double dt = ht1[i] - ht0[i];
               if (i < e0.size() && i < e1.size() && std::fabs(e0[i]) < SENT && std::fabs(e1[i]) < SENT) {
-                h.hdtb_int[per][k][b]->Fill(dt, e1[i]);
-                h.hdtf_int[per][k][b]->Fill(dt, e0[i]);
+                h.hdtb_int[per][k][b]->Fill(dt, gb * e1[i]);
+                h.hdtf_int[per][k][b]->Fill(dt, gf * e0[i]);
               }
               if (i < a0.size() && i < a1.size() && std::fabs(a0[i]) < SENT && std::fabs(a1[i]) < SENT) {
-                h.hdtb_amp[per][k][b]->Fill(dt, a1[i]);
-                h.hdtf_amp[per][k][b]->Fill(dt, a0[i]);
+                h.hdtb_amp[per][k][b]->Fill(dt, gb * a1[i]);
+                h.hdtf_amp[per][k][b]->Fill(dt, gf * a0[i]);
               }
             }
           }
@@ -250,13 +289,14 @@ void lad_edep_histos(const char *listfile, const char *outfile, int nthreads = 4
                 continue;
               const double ib = T[i] * C_LIGHT / L;
               const bool intrk = i < trk.size() && trk[i] >= 0;
+              const double gk  = gainf(run, p, b);
               for (int cat = 0; cat < N_CAT; cat++) {
                 if ((cat == 1 && !pair) || (cat == 2 && !intrk))
                   continue;
                 if (i < E.size() && std::fabs(E[i]) < SENT)
-                  h.hint[cat][per][p][b]->Fill(ib, E[i]);
+                  h.hint[cat][per][p][b]->Fill(ib, gk * E[i]);
                 if (i < A.size() && std::fabs(A[i]) < SENT)
-                  h.hamp[cat][per][p][b]->Fill(ib, A[i]);
+                  h.hamp[cat][per][p][b]->Fill(ib, gk * A[i]);
               }
             }
           }
@@ -320,6 +360,7 @@ void lad_edep_histos(const char *listfile, const char *outfile, int nthreads = 4
   fout.cd();
   TNamed("tof", ladtof::signature().c_str()).Write();
   TNamed("path", Form("%g,%g", path_lo, path_hi)).Write();
+  TNamed("gainfile", gainfile ? gainfile : "").Write();
   fout.Close();
   std::cout << "wrote " << outfile << std::endl;
 }
