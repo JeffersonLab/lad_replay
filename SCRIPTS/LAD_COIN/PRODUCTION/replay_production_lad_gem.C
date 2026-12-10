@@ -155,6 +155,9 @@ void replay_production_lad_gem(int RunNumber = 0, int MaxEvent = 0, int run_type
   for (const char *key : {"g_ctp_lad_hodo_vp_filename", "g_ctp_lad_hodo_edep_filename"})
     if (const char *fn = gHcParms->GetString(key)) // database strings are text variables, not THaVars
       gHcParms->Load(fn);
+  // LAD hodo per-run gain-drift correction (ladhodo_gaincorr): a run-block file, so it needs the run number
+  if (const char *fn = gHcParms->GetString("g_ctp_lad_hodo_gaincorr_filename"))
+    gHcParms->Load(fn, RunNumber);
   // Load the Hall C detector map
   // Load map depending on whether run is before or after SHMS DC swap
   gHcDetectorMap = new THcDetectorMap();
